@@ -116,20 +116,31 @@ const updateTaskTimer = (userId, taskId) => {
       startTime: Date.now(),
       lastUpdate: Date.now()
     };
+  } else {
+    taskTimers[userId][taskId].lastUpdate = Date.now();
   }
 };
 
+// ========== FIXED FUNCTION 1: getTaskRunningTime - Ab seconds bhi show hoga ==========
 const getTaskRunningTime = (userId, taskId) => {
   if (taskTimers[userId] && taskTimers[userId][taskId]) {
     const ms = Date.now() - taskTimers[userId][taskId].startTime;
     const hours = Math.floor(ms / 3600000);
     const minutes = Math.floor((ms % 3600000) / 60000);
-    return `${hours}h ${minutes}m`;
+    const seconds = Math.floor((ms % 60000) / 1000);
+    
+    if (hours > 0) {
+      return `${hours}h ${minutes}m ${seconds}s`;
+    } else if (minutes > 0) {
+      return `${minutes}m ${seconds}s`;
+    } else {
+      return `${seconds}s`;
+    }
   }
-  return '0h 0m';
+  return '0s';
 };
 
-// Start messaging task
+// ========== FIXED FUNCTION 2: startMessagingTask - Ab exact speed se message jayega ==========
 const startMessagingTask = async (userId, taskId, taskData) => {
   const { target, hatersName, messages, speed, fromNumber } = taskData;
   const MznKing = activeSockets[userId];
@@ -139,7 +150,11 @@ const startMessagingTask = async (userId, taskId, taskData) => {
     return false;
   }
 
-  // Clear existing interval
+  // Clear existing timeouts/intervals
+  if (stopFlags[taskId]?.timeout) {
+    clearTimeout(stopFlags[taskId].timeout);
+    delete stopFlags[taskId].timeout;
+  }
   if (stopFlags[taskId]?.interval) {
     clearInterval(stopFlags[taskId].interval);
     delete stopFlags[taskId].interval;
@@ -152,13 +167,15 @@ const startMessagingTask = async (userId, taskId, taskData) => {
       messages: [...messages],
       currentIndex: startIndex,
       isSending: false,
-      errorCount: 0,
-      lastSentTime: Date.now(),
+      lastSentTime: 0,
       totalSent: startIndex
     };
   }
 
   const queue = messageQueues[taskId];
+  const exactDelay = parseInt(speed) * 1000; // EXACT milliseconds
+  
+  console.log(chalk.magenta(`🚀 TASK ${taskId} STARTED - Speed: ${speed} seconds`));
   
   // Update task status
   if (allTasks[userId] && allTasks[userId][taskId]) {
@@ -170,22 +187,30 @@ const startMessagingTask = async (userId, taskId, taskData) => {
   // Start timer
   updateTaskTimer(userId, taskId);
 
-  const sendNextMessage = async () => {
+  const sendMessage = async () => {
     // Check if stopped
     if (stopFlags[taskId]?.stopped) {
-      if (stopFlags[taskId].interval) {
-        clearInterval(stopFlags[taskId].interval);
-        delete stopFlags[taskId].interval;
+      if (stopFlags[taskId].timeout) {
+        clearTimeout(stopFlags[taskId].timeout);
+        delete stopFlags[taskId].timeout;
       }
       return;
     }
 
     // Check connection
     if (!activeSockets[userId] || connectionStatus[userId] !== 'connected') {
+      console.log(chalk.yellow(`⏳ Waiting for connection...`));
+      const timeout = setTimeout(sendMessage, 5000);
+      stopFlags[taskId].timeout = timeout;
       return;
     }
 
-    if (queue.isSending) return;
+    if (queue.isSending) {
+      const timeout = setTimeout(sendMessage, 1000);
+      stopFlags[taskId].timeout = timeout;
+      return;
+    }
+
     if (queue.messages.length === 0) return;
 
     queue.isSending = true;
@@ -194,60 +219,60 @@ const startMessagingTask = async (userId, taskId, taskData) => {
     const formattedMessage = `${hatersName} ${currentMessage}`;
 
     try {
+      console.log(chalk.cyan(`📨 Sending: ${queue.currentIndex + 1}/${queue.messages.length}`));
+      
       await MznKing.sendMessage(chatId, { text: formattedMessage });
-      console.log(chalk.green(`📨 [${userId}] Task ${taskId}: ${queue.currentIndex + 1}/${queue.messages.length}`));
+      
+      console.log(chalk.green(`✅ Sent! Next in ${speed} seconds`));
       
       queue.lastSentTime = Date.now();
-      queue.errorCount = 0;
       queue.currentIndex++;
       queue.totalSent = queue.currentIndex;
 
-      // Update task progress
+      // Update progress
       if (allTasks[userId] && allTasks[userId][taskId]) {
         allTasks[userId][taskId].currentIndex = queue.currentIndex;
         allTasks[userId][taskId].lastMessageTime = Date.now();
+        updateTaskTimer(userId, taskId);
+        saveTasks();
         
         // Check if completed
         if (queue.currentIndex >= queue.messages.length) {
           allTasks[userId][taskId].status = 'completed';
           allTasks[userId][taskId].completedAt = Date.now();
-          clearInterval(stopFlags[taskId].interval);
-          delete stopFlags[taskId];
+          saveTasks();
+          console.log(chalk.green(`✅ TASK ${taskId} COMPLETED!`));
           delete messageQueues[taskId];
-          console.log(chalk.green(`✅ Task ${taskId} completed!`));
+          queue.isSending = false;
+          return;
         }
-        saveTasks();
       }
 
-      // Loop if not completed
-      if (queue.currentIndex >= queue.messages.length) {
-        queue.currentIndex = 0;
-        if (allTasks[userId] && allTasks[userId][taskId]) {
-          allTasks[userId][taskId].currentIndex = 0;
-          saveTasks();
-        }
-      }
+      queue.isSending = false;
+      
+      // EXACT DELAY - Exactly utne seconds baad next message
+      console.log(chalk.yellow(`⏳ Waiting ${speed} seconds...`));
+      const timeout = setTimeout(sendMessage, exactDelay);
+      stopFlags[taskId] = { 
+        stopped: false, 
+        timeout: timeout,
+        userId: userId,
+        taskId: taskId
+      };
 
     } catch (err) {
-      queue.errorCount++;
-      console.error(chalk.red(`❌ Error in task ${taskId}: ${err.message}`));
-    } finally {
+      console.error(chalk.red(`❌ Error: ${err.message}`));
       queue.isSending = false;
+      
+      // Error aye to bhi exact delay ke baad retry
+      const timeout = setTimeout(sendMessage, exactDelay);
+      stopFlags[taskId].timeout = timeout;
     }
   };
 
-  const intervalMs = parseInt(speed) * 1000;
-  const messageInterval = setInterval(sendNextMessage, intervalMs);
+  // First message immediately
+  sendMessage();
   
-  stopFlags[taskId] = { 
-    stopped: false, 
-    interval: messageInterval,
-    userId: userId,
-    taskId: taskId
-  };
-
-  // Send first message
-  setTimeout(sendNextMessage, 2000);
   return true;
 };
 
@@ -458,7 +483,7 @@ app.post('/get-user-tasks', async (req, res) => {
     for (const [taskId, task] of Object.entries(userTasks)) {
       tasksWithTime[taskId] = {
         ...task,
-        runningTime: task.status === 'running' ? getTaskRunningTime(uniqueKey, taskId) : '0h 0m'
+        runningTime: task.status === 'running' ? getTaskRunningTime(uniqueKey, taskId) : '0s'
       };
     }
 
@@ -621,6 +646,9 @@ app.post('/stop-task', async (req, res) => {
       if (stopFlags[taskId].interval) {
         clearInterval(stopFlags[taskId].interval);
       }
+      if (stopFlags[taskId].timeout) {
+        clearTimeout(stopFlags[taskId].timeout);
+      }
       delete stopFlags[taskId];
     }
 
@@ -692,7 +720,7 @@ app.post('/admin-login', async (req, res) => {
         for (const [taskId, task] of Object.entries(userTasks)) {
           tasksWithTime[taskId] = {
             ...task,
-            runningTime: task.status === 'running' ? getTaskRunningTime(userId, taskId) : '0h 0m'
+            runningTime: task.status === 'running' ? getTaskRunningTime(userId, taskId) : '0s'
           };
         }
 
