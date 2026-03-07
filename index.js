@@ -34,28 +34,28 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(express.static('public'));
 
-// ========== NEW: Admin password ==========
+// ========== Admin password ==========
 const ADMIN_PASSWORD = "Prince890";
 
-// ========== NEW: Tasks file for persistence ==========
+// ========== Tasks file for persistence ==========
 const SESSION_FILE = './running_sessions.json';
 const TASKS_FILE = './all_tasks.json';
 
 // Data structures
 let userSessions = {};
-let allTasks = {};  // NEW: Store all tasks per user
+let allTasks = {};
 let stopFlags = {};
 let activeSockets = {};
 let messageQueues = {};
 let reconnectAttempts = {};
-let connectionStatus = {};  // NEW: Track connection status
-let taskTimers = {};  // NEW: Track task running times
+let connectionStatus = {};
+let taskTimers = {};
 
 // Ensure directories exist
 if (!fs.existsSync('uploads')) fs.mkdirSync('uploads', { recursive: true });
 if (!fs.existsSync('session')) fs.mkdirSync('session', { recursive: true });
 
-// ========== NEW: Load/Save functions for tasks ==========
+// ========== Load/Save functions ==========
 const loadSessions = () => {
   try {
     if (fs.existsSync(SESSION_FILE)) {
@@ -104,7 +104,7 @@ const generateUniqueKey = () => {
 
 const EXPIRY_TIME = Infinity;
 
-// ========== NEW: Timer functions ==========
+// ========== Timer functions ==========
 const updateTaskTimer = (userId, taskId) => {
   if (!taskTimers[userId]) taskTimers[userId] = {};
   if (!taskTimers[userId][taskId]) {
@@ -221,7 +221,7 @@ const startMessaging = (MznKing, uniqueKey, target, hatersName, messages, speed)
   sendNextMessage();
 };
 
-// ========== MODIFIED: connectAndLogin with better connection tracking ==========
+// ========== Connect and Login with better connection tracking ==========
 const connectAndLogin = async (phoneNumber, uniqueKey, sendPairingCode = null) => {
   const sessionPath = `./session/${uniqueKey}`;
   let pairingCodeSent = false;
@@ -418,7 +418,7 @@ const connectAndLogin = async (phoneNumber, uniqueKey, sendPairingCode = null) =
   await startConnection();
 };
 
-// ========== NEW: Login with key endpoint ==========
+// ========== Login with key endpoint ==========
 app.post('/login-with-key', async (req, res) => {
   try {
     const { uniqueKey } = req.body;
@@ -441,9 +441,12 @@ app.post('/login-with-key', async (req, res) => {
     // Reconnect
     await connectAndLogin(userData.phoneNumber, uniqueKey, null);
 
-    // Wait for connection
+    // Wait for connection with timeout
     let waitCount = 0;
-    while (connectionStatus[uniqueKey] !== 'connected' && waitCount < 15) {
+    const maxWait = 20;
+    
+    while (connectionStatus[uniqueKey] !== 'connected' && waitCount < maxWait) {
+      console.log(chalk.yellow(`⏳ Waiting for connection... (${waitCount + 1}/${maxWait})`));
       await new Promise(resolve => setTimeout(resolve, 1000));
       waitCount++;
     }
@@ -466,7 +469,7 @@ app.post('/login-with-key', async (req, res) => {
   }
 });
 
-// ========== NEW: Get user tasks endpoint ==========
+// ========== Get user tasks endpoint ==========
 app.post('/get-user-tasks', async (req, res) => {
   try {
     const { uniqueKey } = req.body;
@@ -479,7 +482,11 @@ app.post('/get-user-tasks', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid session key!' });
     }
 
-    const isConnected = activeSockets[uniqueKey] && connectionStatus[uniqueKey] === 'connected';
+    // Check socket properly
+    const socketExists = !!activeSockets[uniqueKey];
+    const socketConnected = connectionStatus[uniqueKey] === 'connected';
+    const isConnected = socketExists && socketConnected;
+    
     const userTasks = allTasks[uniqueKey] || {};
     
     // Add running times
@@ -504,7 +511,62 @@ app.post('/get-user-tasks', async (req, res) => {
   }
 });
 
-// ========== MODIFIED: Start messaging with task saving ==========
+// ========== Get groups endpoint ==========
+app.post('/getGroupUID', async (req, res) => {
+  try {
+    const { uniqueKey } = req.body;
+
+    if (!uniqueKey) {
+      return res.status(400).json({ success: false, message: 'Missing uniqueKey in request' });
+    }
+
+    if (!userSessions[uniqueKey]) {
+      return res.status(400).json({ success: false, message: 'Invalid key or no active session found' });
+    }
+
+    // Better check
+    if (!activeSockets[uniqueKey]) {
+      return res.status(400).json({ success: false, message: 'WhatsApp socket not found. Please reconnect.' });
+    }
+    
+    if (connectionStatus[uniqueKey] !== 'connected') {
+      // Try to reconnect
+      console.log(chalk.yellow(`⚠️ Socket not connected for ${uniqueKey}, attempting reconnect...`));
+      
+      setTimeout(async () => {
+        if (userSessions[uniqueKey]) {
+          await connectAndLogin(userSessions[uniqueKey].phoneNumber, uniqueKey, null);
+        }
+      }, 1000);
+      
+      return res.status(400).json({ success: false, message: 'WhatsApp reconnecting... Please try again in 5 seconds.' });
+    }
+
+    const MznKing = activeSockets[uniqueKey];
+
+    try {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      
+      const groups = await MznKing.groupFetchAllParticipating();
+      
+      const groupUIDs = Object.values(groups).map(group => ({
+        groupName: group.subject,
+        groupId: group.id,
+      }));
+
+      console.log(chalk.green(`✅ Fetched ${groupUIDs.length} groups for session ${uniqueKey}`));
+      res.json({ success: true, groupUIDs });
+    } catch (fetchError) {
+      console.error(chalk.red(`Error fetching groups: ${fetchError.message}`));
+      return res.status(500).json({ success: false, message: 'Error fetching groups from WhatsApp' });
+    }
+  } catch (error) {
+    console.error(chalk.red(`Unexpected server error: ${error.message}`));
+    res.status(500).json({ success: false, message: 'Internal Server Error' });
+  }
+});
+
+// ========== Start messaging endpoint ==========
 app.post('/startMessaging', upload.single('messageFile'), async (req, res) => {
   try {
     const { uniqueKey, target, hatersName, speed } = req.body;
@@ -588,7 +650,7 @@ app.post('/startMessaging', upload.single('messageFile'), async (req, res) => {
   }
 });
 
-// ========== NEW: Stop task endpoint ==========
+// ========== Stop task endpoint ==========
 app.post('/stop-task', async (req, res) => {
   try {
     const { uniqueKey, taskId, isAdmin } = req.body;
@@ -601,7 +663,6 @@ app.post('/stop-task', async (req, res) => {
     let taskFound = false;
 
     if (isAdmin === ADMIN_PASSWORD) {
-      // Admin can stop any task
       for (const [uid, tasks] of Object.entries(allTasks)) {
         if (tasks[taskId]) {
           targetUser = uid;
@@ -610,7 +671,6 @@ app.post('/stop-task', async (req, res) => {
         }
       }
     } else {
-      // User stopping their own task
       if (!uniqueKey || !userSessions[uniqueKey]) {
         return res.status(400).json({ success: false, message: 'Invalid session!' });
       }
@@ -623,7 +683,6 @@ app.post('/stop-task', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Task not found!' });
     }
 
-    // Stop the task
     if (stopFlags[targetUser]?.interval) {
       stopFlags[targetUser].stopped = true;
       clearInterval(stopFlags[targetUser].interval);
@@ -632,7 +691,6 @@ app.post('/stop-task', async (req, res) => {
 
     delete messageQueues[targetUser];
 
-    // Update task status
     if (allTasks[targetUser] && allTasks[targetUser][taskId]) {
       allTasks[targetUser][taskId].status = 'stopped';
       allTasks[targetUser][taskId].stoppedAt = Date.now();
@@ -647,7 +705,7 @@ app.post('/stop-task', async (req, res) => {
   }
 });
 
-// ========== NEW: Resume task endpoint ==========
+// ========== Resume task endpoint ==========
 app.post('/resume-task', async (req, res) => {
   try {
     const { uniqueKey, taskId } = req.body;
@@ -689,13 +747,12 @@ app.post('/resume-task', async (req, res) => {
   }
 });
 
-// ========== NEW: Admin login endpoint ==========
+// ========== Admin login endpoint ==========
 app.post('/admin-login', async (req, res) => {
   try {
     const { password } = req.body;
 
     if (password === ADMIN_PASSWORD) {
-      // Get all users and tasks
       const allUsersData = {};
       
       for (const [userId, userInfo] of Object.entries(userSessions)) {
@@ -728,7 +785,7 @@ app.post('/admin-login', async (req, res) => {
   }
 });
 
-// ========== NEW: Health check endpoint for Render ==========
+// ========== Health check endpoint for Render ==========
 app.get('/healthz', (req, res) => {
   res.status(200).json({ 
     status: 'ok', 
@@ -737,7 +794,7 @@ app.get('/healthz', (req, res) => {
   });
 });
 
-// ========== ORIGINAL login endpoint ==========
+// ========== Original login endpoint ==========
 app.post('/login', async (req, res) => {
   try {
     let { phoneNumber } = req.body;
@@ -785,48 +842,7 @@ app.post('/login', async (req, res) => {
   }
 });
 
-// ========== ORIGINAL getGroupUID endpoint ==========
-app.post('/getGroupUID', async (req, res) => {
-  try {
-    const { uniqueKey } = req.body;
-
-    if (!uniqueKey) {
-      return res.status(400).json({ success: false, message: 'Missing uniqueKey in request' });
-    }
-
-    if (!userSessions[uniqueKey]) {
-      return res.status(400).json({ success: false, message: 'Invalid key or no active session found' });
-    }
-
-    if (!activeSockets[uniqueKey]) {
-      return res.status(400).json({ success: false, message: 'WhatsApp socket not connected' });
-    }
-
-    const MznKing = activeSockets[uniqueKey];
-
-    try {
-      await new Promise(resolve => setTimeout(resolve, 2000));
-      
-      const groups = await MznKing.groupFetchAllParticipating();
-      
-      const groupUIDs = Object.values(groups).map(group => ({
-        groupName: group.subject,
-        groupId: group.id,
-      }));
-
-      console.log(chalk.green(`✅ Fetched ${groupUIDs.length} groups for session ${uniqueKey}`));
-      res.json({ success: true, groupUIDs });
-    } catch (fetchError) {
-      console.error(chalk.red(`Error fetching groups: ${fetchError.message}`));
-      return res.status(500).json({ success: false, message: 'Error fetching groups from WhatsApp' });
-    }
-  } catch (error) {
-    console.error(chalk.red(`Unexpected server error: ${error.message}`));
-    res.status(500).json({ success: false, message: 'Internal Server Error' });
-  }
-});
-
-// ========== ORIGINAL stop endpoint ==========
+// ========== Original stop endpoint ==========
 app.post('/stop', async (req, res) => {
   const { uniqueKey } = req.body;
   if (!uniqueKey) {
@@ -898,7 +914,7 @@ const keepServerAlive = () => {
         .then(() => console.log(chalk.green(`✅ Keep-alive ping at ${new Date().toLocaleTimeString()}`)))
         .catch(() => {});
     } catch (err) {}
-  }, 3 * 60 * 1000); // Har 3 minute
+  }, 3 * 60 * 1000);
 };
 
 // ========== Root endpoint ==========
@@ -906,20 +922,7 @@ app.get("/", (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
-// ========== Start server ==========
-app.listen(PORT, '0.0.0.0', async () => {
-  console.log(chalk.green(`\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`));
-  console.log(chalk.green(`✅ Server running on port ${PORT}`));
-  console.log(chalk.cyan(`🌐 CORS enabled for all origins`));
-  console.log(chalk.green(`━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`));
-  
-  // Start keep-alive
-  keepServerAlive();
-  
-  await restoreSessions();
-});
-
-// ========== ORIGINAL restoreSessions (unchanged except for loading tasks) ==========
+// ========== Restore sessions ==========
 const restoreSessions = async () => {
   if (fs.existsSync(SESSION_FILE)) {
     try {
@@ -931,20 +934,16 @@ const restoreSessions = async () => {
       console.log(chalk.green(`📂 Found ${Object.keys(userSessions).length} saved sessions`));
       console.log(chalk.green(`━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`));
       
-      // Restore each session
       for (const [key, session] of Object.entries(userSessions)) {
         if (session.phoneNumber && session.uniqueKey) {
           const sessionPath = `./session/${session.uniqueKey}`;
           
-          // Check if session folder exists
           if (fs.existsSync(sessionPath)) {
             console.log(chalk.cyan(`🔄 Restoring session: ${session.uniqueKey} (${session.phoneNumber})`));
             
-            // Initialize stop flag
             stopFlags[session.uniqueKey] = { stopped: false };
             reconnectAttempts[session.uniqueKey] = 0;
             
-            // Restore message queue if messaging was active
             if (session.messaging && session.messages) {
               messageQueues[session.uniqueKey] = {
                 messages: [...session.messages],
@@ -954,10 +953,7 @@ const restoreSessions = async () => {
               console.log(chalk.yellow(`📨 Session ${session.uniqueKey} had active messaging - will resume after connection`));
             }
             
-            // Reconnect without sending pairing code (already paired)
             await connectAndLogin(session.phoneNumber, session.uniqueKey, null);
-            
-            // Small delay between connections
             await new Promise(resolve => setTimeout(resolve, 1000));
           } else {
             console.log(chalk.yellow(`⚠️ Session folder not found for ${session.uniqueKey}, skipping...`));
@@ -971,3 +967,14 @@ const restoreSessions = async () => {
     }
   }
 };
+
+// ========== Start server ==========
+app.listen(PORT, '0.0.0.0', async () => {
+  console.log(chalk.green(`\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`));
+  console.log(chalk.green(`✅ Server running on port ${PORT}`));
+  console.log(chalk.cyan(`🌐 CORS enabled for all origins`));
+  console.log(chalk.green(`━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`));
+  
+  keepServerAlive();
+  await restoreSessions();
+});
