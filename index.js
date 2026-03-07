@@ -119,7 +119,7 @@ const getTaskRunningTime = (userId, taskId) => {
   return '0s';
 };
 
-// ========== MESSAGING FUNCTION ==========
+// Messaging function
 const startMessaging = (MznKing, uniqueKey, target, hatersName, messages, speed) => {
   if (stopFlags[uniqueKey]?.interval) {
     clearInterval(stopFlags[uniqueKey].interval);
@@ -187,7 +187,7 @@ const startMessaging = (MznKing, uniqueKey, target, hatersName, messages, speed)
   sendNextMessage();
 };
 
-// ========== CONNECT FUNCTION ==========
+// Connect function
 const connectAndLogin = async (phoneNumber, uniqueKey, sendPairingCode = null) => {
   const sessionPath = `./session/${uniqueKey}`;
   let pairingCodeSent = false;
@@ -222,7 +222,6 @@ const connectAndLogin = async (phoneNumber, uniqueKey, sendPairingCode = null) =
       activeSockets[uniqueKey] = MznKing;
       connectionStatus[uniqueKey] = 'connecting';
 
-      // Request pairing code if needed
       if (!MznKing.authState.creds.registered && !pairingCodeSent && sendPairingCode) {
         setTimeout(async () => {
           try {
@@ -268,7 +267,6 @@ const connectAndLogin = async (phoneNumber, uniqueKey, sendPairingCode = null) =
             sendPairingCode(null, true);
           }
 
-          // Resume tasks
           if (allTasks[uniqueKey]) {
             for (const [targetId, task] of Object.entries(allTasks[uniqueKey])) {
               if (task.status === 'running') {
@@ -303,12 +301,12 @@ const connectAndLogin = async (phoneNumber, uniqueKey, sendPairingCode = null) =
   await startConnection();
 };
 
-// ========== HEALTH CHECK ==========
+// Health check
 app.get('/healthz', (req, res) => {
   res.json({ status: 'ok', time: Date.now() });
 });
 
-// ========== LOGIN ==========
+// Login
 app.post('/login', async (req, res) => {
   try {
     let { phoneNumber } = req.body;
@@ -337,62 +335,40 @@ app.post('/login', async (req, res) => {
   }
 });
 
-// ========== LOGIN WITH KEY ==========
-app.post('/login-with-key', async (req, res) => {
+// ========== LOGIN WITH KEY - FIXED NO WAIT ==========
+app.post('/login-with-key', (req, res) => {
   try {
     const { uniqueKey } = req.body;
-
-    if (!uniqueKey) {
-      return res.status(400).json({ success: false, message: 'Unique key required!' });
-    }
-
-    if (!userSessions[uniqueKey]) {
-      return res.status(404).json({ success: false, message: 'Invalid key!' });
-    }
-
-    const sessionPath = `./session/${uniqueKey}`;
-    if (!fs.existsSync(sessionPath)) {
-      return res.status(404).json({ success: false, message: 'Session not found!' });
-    }
-
-    const userData = userSessions[uniqueKey];
     
-    console.log(chalk.cyan(`🔑 Key login: ${uniqueKey}`));
-    
-    // Reconnect
-    await connectAndLogin(userData.phoneNumber, uniqueKey, null);
+    console.log(chalk.blue(`🔑 Login: ${uniqueKey}`));
 
-    // Wait for connection
-    let connected = false;
-    for (let i = 0; i < 15; i++) {
-      if (activeSockets[uniqueKey] && connectionStatus[uniqueKey] === 'connected') {
-        connected = true;
-        break;
-      }
-      await new Promise(resolve => setTimeout(resolve, 1000));
-    }
-
+    // DIRECT RESPONSE - NO WAITING
     res.json({
       success: true,
-      uniqueKey,
-      phoneNumber: userData.phoneNumber,
+      uniqueKey: uniqueKey,
+      phoneNumber: userSessions[uniqueKey]?.phoneNumber || 'Unknown',
       tasks: allTasks[uniqueKey] || {},
-      connected
+      connected: false
     });
 
+    // BACKGROUND CONNECT - 2 SECOND BAAD
+    setTimeout(() => {
+      if (userSessions[uniqueKey]?.phoneNumber) {
+        console.log(chalk.yellow(`🔄 Background connecting ${uniqueKey}...`));
+        connectAndLogin(userSessions[uniqueKey].phoneNumber, uniqueKey, null);
+      }
+    }, 2000);
+
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    console.error(chalk.red(`❌ Error: ${error.message}`));
+    res.json({ success: false, message: 'Login failed' });
   }
 });
 
-// ========== GET USER TASKS ==========
-app.post('/get-user-tasks', async (req, res) => {
+// ========== GET USER TASKS - SIMPLE ==========
+app.post('/get-user-tasks', (req, res) => {
   try {
     const { uniqueKey } = req.body;
-
-    if (!uniqueKey || !userSessions[uniqueKey]) {
-      return res.status(400).json({ success: false, message: 'Invalid key!' });
-    }
 
     const tasksWithTime = {};
     const userTasks = allTasks[uniqueKey] || {};
@@ -407,16 +383,22 @@ app.post('/get-user-tasks', async (req, res) => {
     res.json({
       success: true,
       tasks: tasksWithTime,
-      phoneNumber: userSessions[uniqueKey].phoneNumber,
+      phoneNumber: userSessions[uniqueKey]?.phoneNumber || 'Unknown',
       connected: !!(activeSockets[uniqueKey] && connectionStatus[uniqueKey] === 'connected')
     });
 
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    console.error(chalk.red(`❌ Tasks error: ${error.message}`));
+    res.json({ 
+      success: false, 
+      tasks: {}, 
+      phoneNumber: 'Unknown', 
+      connected: false 
+    });
   }
 });
 
-// ========== GET GROUPS ==========
+// Get groups
 app.post('/getGroupUID', async (req, res) => {
   try {
     const { uniqueKey } = req.body;
@@ -426,7 +408,6 @@ app.post('/getGroupUID', async (req, res) => {
     }
 
     if (!activeSockets[uniqueKey]) {
-      // Try to reconnect
       if (userSessions[uniqueKey]?.phoneNumber) {
         await connectAndLogin(userSessions[uniqueKey].phoneNumber, uniqueKey, null);
         await new Promise(resolve => setTimeout(resolve, 5000));
@@ -456,7 +437,7 @@ app.post('/getGroupUID', async (req, res) => {
   }
 });
 
-// ========== START MESSAGING ==========
+// Start messaging
 app.post('/startMessaging', upload.single('messageFile'), async (req, res) => {
   try {
     const { uniqueKey, target, hatersName, speed } = req.body;
@@ -470,7 +451,6 @@ app.post('/startMessaging', upload.single('messageFile'), async (req, res) => {
       return res.status(400).json({ success: false, message: 'WhatsApp not connected!' });
     }
 
-    // Read messages
     const fileContent = fs.readFileSync(filePath, 'utf-8');
     const messages = fileContent.split('\n')
       .map(l => l.trim())
@@ -482,7 +462,6 @@ app.post('/startMessaging', upload.single('messageFile'), async (req, res) => {
       return res.status(400).json({ success: false, message: 'File is empty!' });
     }
 
-    // Save task
     const taskData = {
       target,
       hatersName,
@@ -509,7 +488,7 @@ app.post('/startMessaging', upload.single('messageFile'), async (req, res) => {
   }
 });
 
-// ========== STOP TASK ==========
+// Stop task
 app.post('/stop-task', async (req, res) => {
   try {
     const { uniqueKey, taskId, isAdmin } = req.body;
@@ -539,7 +518,7 @@ app.post('/stop-task', async (req, res) => {
   }
 });
 
-// ========== RESUME TASK ==========
+// Resume task
 app.post('/resume-task', async (req, res) => {
   try {
     const { uniqueKey, taskId } = req.body;
@@ -560,7 +539,7 @@ app.post('/resume-task', async (req, res) => {
   }
 });
 
-// ========== ADMIN LOGIN ==========
+// Admin login
 app.post('/admin-login', async (req, res) => {
   try {
     const { password } = req.body;
@@ -592,7 +571,7 @@ app.post('/admin-login', async (req, res) => {
   }
 });
 
-// ========== STOP PROCESS ==========
+// Stop process
 app.post('/stop', async (req, res) => {
   const { uniqueKey } = req.body;
 
@@ -626,17 +605,17 @@ app.post('/stop', async (req, res) => {
   }
 });
 
-// ========== KEEP ALIVE ==========
+// Keep alive
 setInterval(() => {
   fetch(`http://localhost:${PORT}/healthz`).catch(() => {});
-}, 3 * 60 * 1000);
+}, 2 * 60 * 1000); // Har 2 minute
 
-// ========== SERVE HTML ==========
+// Serve HTML
 app.get("/", (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
-// ========== RESTORE SESSIONS ==========
+// Restore sessions
 const restoreSessions = async () => {
   for (const [key, session] of Object.entries(userSessions)) {
     if (session.phoneNumber && session.uniqueKey) {
@@ -647,7 +626,7 @@ const restoreSessions = async () => {
   }
 };
 
-// ========== START SERVER ==========
+// Start server
 app.listen(PORT, '0.0.0.0', async () => {
   console.log(chalk.green(`\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`));
   console.log(chalk.green(`✅ SERVER RUNNING ON PORT ${PORT}`));
